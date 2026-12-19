@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StegaChat</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="controls" aria-label="Simulation settings">
+      <div class="control control-preset">
+        <label for="preset-select">Scenario preset</label>
+        <select id="preset-select"></select>
+      </div>
+      <div class="control control-grow">
+        <label for="scenario-input">Cover scenario</label>
+        <input id="scenario-input" type="text" maxlength="160" placeholder="Cover scenario" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="control control-formula">
+        <label for="formula-select">Decoding formula</label>
+        <select id="formula-select">
+          <option value="first_letter">First letter of each word</option>
+        </select>
+      </div>
+      <div class="control">
+        <span class="control-label" id="xray-label">X-Ray mode</span>
+        <button id="xray-toggle" class="xray-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="xray-label xray-state"><span id="xray-state">Off</span></button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="column side-a" aria-labelledby="title-a">
+        <h2 id="title-a">Person A</h2>
+        <label class="field-label" for="secret-a">Secret message</label>
+        <textarea id="secret-a" class="secret-input" rows="3" maxlength="200" placeholder="Secret for B" autocomplete="off" autocapitalize="characters" spellcheck="false"></textarea>
+        <div class="meta-row">
+          <span id="normalized-a" class="normalized-preview">—</span>
+          <span id="counter-a" class="char-counter">0 / 36</span>
+        </div>
+        <button id="send-a" class="send-button" type="button"><span id="send-label-a">Send as A</span></button>
+
+        <h3>Decoded secret log</h3>
+        <ol class="secret-log" id="log-a" aria-label="Decoded secrets" aria-live="polite"></ol>
+      </section>
+
+      <section class="column chat" id="chat-panel" aria-labelledby="chat-title">
+        <div class="chat-header">
+          <h2 id="chat-title">Public chat</h2>
+          <span id="message-count" class="message-count">0 msgs</span>
+        </div>
+        <p id="chat-subtitle" class="chat-subtitle">Two devs debugging Docker</p>
+        <div id="feed" class="feed" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Public cover conversation" tabindex="-1"></div>
+      </section>
+
+      <section class="column panel-b" aria-labelledby="title-b">
+        <h2 id="title-b">Person B</h2>
+        <label class="field-label" for="secret-b">Secret message</label>
+        <textarea id="secret-b" class="secret-input" rows="3" maxlength="200" placeholder="Secret for A" autocomplete="off" autocapitalize="characters" spellcheck="false"></textarea>
+        <div class="meta-row">
+          <span id="normalized-b" class="normalized-preview">—</span>
+          <span id="counter-b" class="char-counter">0 / 36</span>
+        </div>
+        <button id="send-b" class="send-button" type="button"><span id="send-label-b">Send as B</span></button>
+
+        <h3>Decoded secret log</h3>
+        <ol class="secret-log" id="log-b" aria-label="Decoded secrets" aria-live="polite"></ol>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+  <template id="tpl-empty">
+    <div class="empty-state">No messages yet.</div>
+  </template>
+
+  <template id="tpl-message">
+    <article class="message">
+      <div class="msg-top">
+        <span class="msg-sender" data-field="sender"></span>
+        <span class="msg-index" data-field="index"></span>
+        <button class="regen-btn" type="button" data-action="regenerate">↻</button>
+      </div>
+      <div class="bubble">
+        <p class="cover-text" data-field="cover"></p>
+        <p class="msg-progress" data-field="progress" role="status" hidden>Rewriting…</p>
+        <p class="msg-proof" data-field="proof" hidden></p>
+        <p class="msg-warning" data-field="warning" hidden></p>
+      </div>
+    </article>
+  </template>
+
+  <template id="tpl-typing">
+    <article class="message typing" role="status">
+      <div class="msg-top">
+        <span class="msg-sender" data-field="sender"></span>
+      </div>
+      <div class="bubble">
+        <span data-field="typing-label"></span>
+      </div>
+    </article>
+  </template>
+
+  <template id="tpl-log">
+    <li class="log-item">
+      <div class="log-meta">
+        <span data-field="index"></span>
+        <span class="log-status" data-field="status"></span>
+      </div>
+      <div class="log-secret" data-field="secret"></div>
+      <div class="log-sub" data-field="sub"></div>
+    </li>
+  </template>
+
+  <template id="tpl-toast">
+    <div class="toast" role="status">
+      <span data-field="text"></span>
+    </div>
+  </template>
+</body>
+</html>

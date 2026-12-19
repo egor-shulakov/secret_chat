@@ -1,0 +1,10 @@
+# Local configuration and secrets
+.env
+
+# Local build output
+/stegachat
+*.test
+*.out
+
+# OS noise
+.DS_Store
