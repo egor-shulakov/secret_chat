@@ -390,7 +390,6 @@ func (f *fakeCompleter) complete(messages []ChatMessage, maxTokens int) (string,
 
 func newLiveTestEngine(fc Completer) *StegoEngine {
 	cfg := Config{
-		MockMode:       false,
 		LLMModel:       "test-model",
 		LLMBaseURL:     "http://example.invalid/v1",
 		LLMTimeout:     0,
@@ -400,8 +399,23 @@ func newLiveTestEngine(fc Completer) *StegoEngine {
 	return &StegoEngine{cfg: cfg, completer: fc}
 }
 
-func mockEngine() *StegoEngine {
-	return NewStegoEngine(Config{MockMode: true, LLMModel: defaultModel})
+// testCoverFor builds a valid first-letter cover for any A-Z secret. It is a
+// test fixture only; production covers always come from the LLM.
+func testCoverFor(secret string) string {
+	targets := normalizeSecret(secret)
+	words := make([]string, len(targets))
+	for i, target := range targets {
+		word := strings.ToLower(string(target)) + "ay"
+		if i == 0 {
+			word = strings.ToUpper(word[:1]) + word[1:]
+		}
+		words[i] = word
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	words[len(words)-1] += "."
+	return strings.Join(words, " ")
 }
 
 func TestGenerationTokenBudget(t *testing.T) {
@@ -449,7 +463,7 @@ func TestEngineLongSecretRequestsScaledTokenBudget(t *testing.T) {
 	if len(targets) != 19 {
 		t.Fatalf("test secret length = %d, want 19", len(targets))
 	}
-	cover := mockCoverText("Two devs debugging Docker", "A", nil, targets, 0, formulaRegistry[FormulaFirstLetter])
+	cover := testCoverFor(secret)
 	if got := len(strings.Fields(cover)); got != 19 {
 		t.Fatalf("fixture cover has %d words, want 19: %q", got, cover)
 	}
@@ -484,8 +498,7 @@ func TestEngineLongSecretRequestsScaledTokenBudget(t *testing.T) {
 
 func TestEngineEscalatesTokenBudgetOnTruncatedResponse(t *testing.T) {
 	secret := "SECRETMESSAGEFORTWO"
-	targets := normalizeSecret(secret)
-	cover := mockCoverText("Topic", "A", nil, targets, 0, formulaRegistry[FormulaFirstLetter])
+	cover := testCoverFor(secret)
 
 	fc := &fakeCompleter{
 		// Call 0 is cut off by the provider; call 1 succeeds after escalation.
@@ -546,149 +559,6 @@ func TestEngineTruncationEscalationIsBounded(t *testing.T) {
 	for i := 1; i < len(fc.maxTokens); i++ {
 		if fc.maxTokens[i] <= fc.maxTokens[i-1] {
 			t.Fatalf("token budgets did not increase: %v", fc.maxTokens)
-		}
-	}
-}
-
-func TestEngineMockModeAllLetters(t *testing.T) {
-	engine := mockEngine()
-	secret := "The quick brown fox jumps over the lazy dog!"
-	req := GenerateRequest{
-		Sender:   "A",
-		Secret:   secret,
-		Scenario: "Two devs debugging Docker",
-		Formula:  FormulaFirstLetter,
-	}
-
-	first, err := engine.Generate(context.Background(), req)
-	if err != nil {
-		t.Fatalf("Generate: %v", err)
-	}
-	if !first.ValidationOK {
-		t.Fatalf("mock output failed validation: %+v", first)
-	}
-	if first.Attempts != 1 {
-		t.Fatalf("attempts = %d, want 1", first.Attempts)
-	}
-	if first.NormalizedSecret != "THEQUICKBROWNFOXJUMPSOVERTHELAZYDOG" || first.Decoded != first.NormalizedSecret {
-		t.Fatalf("secret/decoded = %q / %q", first.NormalizedSecret, first.Decoded)
-	}
-	if len(first.Highlights) != len(first.NormalizedSecret) {
-		t.Fatalf("highlights = %d, want %d", len(first.Highlights), len(first.NormalizedSecret))
-	}
-	if len(first.MismatchedIndices) != 0 {
-		t.Fatalf("mismatched = %v, want none", first.MismatchedIndices)
-	}
-	if got := len(strings.Fields(first.Cover)); got != len(first.NormalizedSecret) {
-		t.Fatalf("cover has %d words, want %d", got, len(first.NormalizedSecret))
-	}
-	if !strings.HasSuffix(first.Cover, ".") {
-		t.Fatalf("mock cover should end with a period: %q", first.Cover)
-	}
-
-	again, err := engine.Generate(context.Background(), req)
-	if err != nil {
-		t.Fatalf("Generate again: %v", err)
-	}
-	if again.Cover != first.Cover {
-		t.Fatalf("mock output is not deterministic: %q vs %q", first.Cover, again.Cover)
-	}
-
-	regen := req
-	regen.Variation = 1
-	varied, err := engine.Generate(context.Background(), regen)
-	if err != nil {
-		t.Fatalf("Generate variation: %v", err)
-	}
-	if !varied.ValidationOK {
-		t.Fatalf("variation failed validation: %+v", varied)
-	}
-	if varied.Cover == first.Cover {
-		t.Fatalf("variation did not change cover: %q", varied.Cover)
-	}
-
-	otherSender := req
-	otherSender.Sender = "B"
-	fromB, err := engine.Generate(context.Background(), otherSender)
-	if err != nil {
-		t.Fatalf("Generate as B: %v", err)
-	}
-	if fromB.Cover == first.Cover {
-		t.Fatal("sender should influence deterministic mock output")
-	}
-}
-
-func TestMockCuratedPhrasesAreValid(t *testing.T) {
-	if len(mockCuratedPhrases) == 0 {
-		t.Fatal("expected curated mock phrases")
-	}
-	for secret, phrases := range mockCuratedPhrases {
-		targets := normalizeSecret(secret)
-		if string(targets) != secret {
-			t.Errorf("curated key %q is not normalized (got %q)", secret, string(targets))
-		}
-		if len(phrases) < 2 {
-			t.Errorf("%s has %d phrases; need at least 2 so regeneration changes wording", secret, len(phrases))
-		}
-		for _, phrase := range phrases {
-			vr := validateCoverMessage(phrase, targets, FormulaFirstLetter)
-			if !vr.OK {
-				t.Errorf("curated phrase %q for %s failed validation: decoded %q, feedback %v", phrase, secret, vr.Decoded, vr.Feedback)
-			}
-		}
-	}
-}
-
-func TestMockCuratedPhrasesDriveDemoSecrets(t *testing.T) {
-	engine := mockEngine()
-	gen := func(sender, secret string, variation int) GenerateResponse {
-		t.Helper()
-		resp, err := engine.Generate(context.Background(), GenerateRequest{
-			Sender: sender, Secret: secret, Scenario: "Two devs debugging Docker", Formula: FormulaFirstLetter, Variation: variation,
-		})
-		if err != nil {
-			t.Fatalf("%s/%s/%d: %v", sender, secret, variation, err)
-		}
-		return resp
-	}
-
-	first := gen("A", "MEET", 0)
-	if !first.ValidationOK || first.Cover != "Maybe everyone eats tacos." || first.Decoded != "MEET" {
-		t.Fatalf("A MEET v0 = %+v", first)
-	}
-	if again := gen("A", "MEET", 0); again.Cover != first.Cover {
-		t.Fatalf("curated mock output is not deterministic: %q vs %q", again.Cover, first.Cover)
-	}
-	regen := gen("A", "MEET", 1)
-	if regen.Cover == first.Cover || regen.Cover != "Most engineers eventually test." || !regen.ValidationOK {
-		t.Fatalf("A MEET v1 = %+v", regen)
-	}
-	fromB := gen("B", "MEET", 0)
-	if fromB.Cover != "Most engineers eventually test." || !fromB.ValidationOK {
-		t.Fatalf("B MEET v0 = %+v", fromB)
-	}
-	wrapped := gen("A", "MEET", 3)
-	if wrapped.Cover != first.Cover {
-		t.Fatalf("variation should cycle curated phrases: %q", wrapped.Cover)
-	}
-
-	pizza := gen("B", "pizza!!!", 0)
-	if !pizza.ValidationOK || pizza.Cover != "Please, I'm zealously zapping appetizers." {
-		t.Fatalf("B PIZZA v0 = %+v", pizza)
-	}
-}
-
-func TestEngineMockModeShortSecrets(t *testing.T) {
-	engine := mockEngine()
-	for _, secret := range []string{"A", "zz", "hi!", "Café", "AAAA"} {
-		resp, err := engine.Generate(context.Background(), GenerateRequest{
-			Sender: "B", Secret: secret, Scenario: "Friends planning pizza night", Formula: FormulaFirstLetter,
-		})
-		if err != nil {
-			t.Fatalf("%q: %v", secret, err)
-		}
-		if !resp.ValidationOK || resp.Decoded != resp.NormalizedSecret {
-			t.Fatalf("%q: bad mock response %+v", secret, resp)
 		}
 	}
 }
@@ -854,7 +724,13 @@ func TestEngineUpstreamError(t *testing.T) {
 }
 
 func TestEngineRequestValidation(t *testing.T) {
-	engine := mockEngine()
+	fc := &fakeCompleter{replies: []string{
+		"Maybe everyone eats tacos.",
+		"Coffee and fresh espresso.",
+		"Maybe everyone eats tacos.",
+		"Maybe everyone eats tacos.",
+	}}
+	engine := newLiveTestEngine(fc)
 	valid := func() GenerateRequest {
 		return GenerateRequest{Sender: "A", Secret: "MEET", Scenario: "Topic", Formula: FormulaFirstLetter}
 	}

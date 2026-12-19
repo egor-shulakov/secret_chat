@@ -14,59 +14,36 @@ import (
 	"time"
 )
 
-func TestParseMockMode(t *testing.T) {
-	cases := []struct {
-		raw      string
-		hasKey   bool
-		wantMock bool
-		wantErr  bool
-	}{
-		{"", false, true, false},
-		{"", true, false, false},
-		{"auto", false, true, false},
-		{"auto", true, false, false},
-		{"true", false, true, false},
-		{"TRUE", true, true, false},
-		{"1", false, true, false},
-		{"yes", false, true, false},
-		{"on", false, true, false},
-		{"false", false, false, false},
-		{"FALSE", true, false, false},
-		{"0", true, false, false},
-		{"no", true, false, false},
-		{"off", true, false, false},
-		{"maybe", false, false, true},
-	}
-	for _, tc := range cases {
-		got, err := parseMockMode(tc.raw, tc.hasKey)
-		if (err != nil) != tc.wantErr {
-			t.Errorf("parseMockMode(%q, %v) error = %v, wantErr %v", tc.raw, tc.hasKey, err, tc.wantErr)
-			continue
-		}
-		if got != tc.wantMock {
-			t.Errorf("parseMockMode(%q, %v) = %v, want %v", tc.raw, tc.hasKey, got, tc.wantMock)
-		}
-	}
-}
-
 func setCleanConfigEnv(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
-		"PORT", "MOCK_MODE", "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
+		"PORT", "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
 		"LLM_TIMEOUT_SECONDS", "LLM_TEMPERATURE", "LLM_MAX_TOKENS",
 	} {
 		t.Setenv(key, "")
 	}
 }
 
-func TestLoadConfigDefaultsInAutoMock(t *testing.T) {
+func TestLoadConfigRequiresAPIKey(t *testing.T) {
+	for _, key := range []string{"", "   "} {
+		setCleanConfigEnv(t)
+		t.Setenv("LLM_API_KEY", key)
+		_, err := loadConfig()
+		if err == nil {
+			t.Fatalf("loadConfig with LLM_API_KEY=%q succeeded, want startup error", key)
+		}
+		if !strings.Contains(err.Error(), "LLM_API_KEY is required") {
+			t.Fatalf("error = %q, want missing-key message", err)
+		}
+	}
+}
+
+func TestLoadConfigDefaultsWithAPIKey(t *testing.T) {
 	setCleanConfigEnv(t)
+	t.Setenv("LLM_API_KEY", "sk-test")
 	cfg, err := loadConfig()
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
-	}
-	if !cfg.MockMode {
-		t.Error("expected automatic mock mode with empty API key")
 	}
 	if cfg.Addr != ":8080" {
 		t.Errorf("Addr = %q, want :8080", cfg.Addr)
@@ -77,52 +54,6 @@ func TestLoadConfigDefaultsInAutoMock(t *testing.T) {
 	if cfg.LLMTimeout != 45*time.Second || cfg.LLMTemperature != 0.8 || cfg.LLMMaxTokens != 256 {
 		t.Errorf("LLM tuning defaults = %v, %v, %d", cfg.LLMTimeout, cfg.LLMTemperature, cfg.LLMMaxTokens)
 	}
-	if cfg.ActiveModel() != mockModelName {
-		t.Errorf("ActiveModel() = %q, want mock model", cfg.ActiveModel())
-	}
-}
-
-func TestLoadConfigPrecedence(t *testing.T) {
-	t.Run("auto with API key is live", func(t *testing.T) {
-		setCleanConfigEnv(t)
-		t.Setenv("LLM_API_KEY", "sk-test")
-		cfg, err := loadConfig()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.MockMode || cfg.ActiveModel() != defaultModel {
-			t.Fatalf("expected live mode, got mock=%v model=%q", cfg.MockMode, cfg.ActiveModel())
-		}
-	})
-
-	t.Run("explicit false without key allows keyless local endpoint", func(t *testing.T) {
-		setCleanConfigEnv(t)
-		t.Setenv("MOCK_MODE", "false")
-		t.Setenv("LLM_BASE_URL", "http://localhost:11434/v1")
-		cfg, err := loadConfig()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.MockMode {
-			t.Fatal("MOCK_MODE=false should disable mock mode even without an API key")
-		}
-		if cfg.LLMBaseURL != "http://localhost:11434/v1" {
-			t.Errorf("base URL = %q", cfg.LLMBaseURL)
-		}
-	})
-
-	t.Run("explicit true wins over API key", func(t *testing.T) {
-		setCleanConfigEnv(t)
-		t.Setenv("MOCK_MODE", "true")
-		t.Setenv("LLM_API_KEY", "sk-test")
-		cfg, err := loadConfig()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !cfg.MockMode || cfg.ActiveModel() != mockModelName {
-			t.Fatalf("expected mock mode, got mock=%v model=%q", cfg.MockMode, cfg.ActiveModel())
-		}
-	})
 }
 
 func TestLoadConfigCustomValues(t *testing.T) {
@@ -144,8 +75,8 @@ func TestLoadConfigCustomValues(t *testing.T) {
 	if cfg.LLMBaseURL != "https://openrouter.ai/api/v1" {
 		t.Errorf("base URL = %q", cfg.LLMBaseURL)
 	}
-	if cfg.LLMModel != "openai/gpt-4o-mini" || cfg.ActiveModel() != "openai/gpt-4o-mini" {
-		t.Errorf("model = %q / %q", cfg.LLMModel, cfg.ActiveModel())
+	if cfg.LLMModel != "openai/gpt-4o-mini" {
+		t.Errorf("model = %q", cfg.LLMModel)
 	}
 	if cfg.LLMTimeout != 12*time.Second || cfg.LLMTemperature != 0.25 || cfg.LLMMaxTokens != 512 {
 		t.Errorf("tuning = %v, %v, %d", cfg.LLMTimeout, cfg.LLMTemperature, cfg.LLMMaxTokens)
@@ -153,6 +84,7 @@ func TestLoadConfigCustomValues(t *testing.T) {
 
 	t.Run("explicit port with colon is kept", func(t *testing.T) {
 		setCleanConfigEnv(t)
+		t.Setenv("LLM_API_KEY", "sk-test")
 		t.Setenv("PORT", ":7777")
 		cfg, err := loadConfig()
 		if err != nil {
@@ -169,7 +101,6 @@ func TestLoadConfigRejectsInvalidTuning(t *testing.T) {
 		key   string
 		value string
 	}{
-		{"MOCK_MODE", "sometimes"},
 		{"LLM_TIMEOUT_SECONDS", "0"},
 		{"LLM_TIMEOUT_SECONDS", "abc"},
 		{"LLM_TIMEOUT_SECONDS", "601"},
@@ -181,6 +112,7 @@ func TestLoadConfigRejectsInvalidTuning(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
 			setCleanConfigEnv(t)
+			t.Setenv("LLM_API_KEY", "sk-test")
 			t.Setenv(tc.key, tc.value)
 			if _, err := loadConfig(); err == nil {
 				t.Fatalf("expected error for %s=%q", tc.key, tc.value)
@@ -255,10 +187,21 @@ func TestLoadDotEnv(t *testing.T) {
 // HTTP tests
 // ---------------------------------------------------------------------------
 
+func testAPIConfig() Config {
+	return Config{
+		LLMAPIKey:      "super-secret-key",
+		LLMBaseURL:     "http://example.invalid/v1",
+		LLMModel:       defaultModel,
+		LLMTimeout:     time.Second,
+		LLMTemperature: 0.8,
+		LLMMaxTokens:   256,
+	}
+}
+
 func newTestApp(t *testing.T, cfg Config, engine *StegoEngine) *httptest.Server {
 	t.Helper()
 	if engine == nil {
-		engine = NewStegoEngine(cfg)
+		engine = &StegoEngine{cfg: cfg, completer: &fakeCompleter{}}
 	}
 	srv := httptest.NewServer(withCommonHeaders(newMux(engine)))
 	t.Cleanup(srv.Close)
@@ -290,8 +233,8 @@ func request(t *testing.T, client *http.Client, method, url, body string) (*http
 	return resp, data
 }
 
-func TestAPIConfigMock(t *testing.T) {
-	cfg := Config{MockMode: true, LLMAPIKey: "super-secret-key", LLMModel: defaultModel}
+func TestAPIConfig(t *testing.T) {
+	cfg := testAPIConfig()
 	srv := newTestApp(t, cfg, nil)
 	resp, body := request(t, srv.Client(), http.MethodGet, srv.URL+"/api/config", "")
 	if resp.StatusCode != http.StatusOK {
@@ -300,8 +243,8 @@ func TestAPIConfigMock(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Errorf("Content-Type = %q", ct)
 	}
-	if strings.Contains(string(body), "super-secret-key") {
-		t.Fatal("config response leaked API key")
+	if bytes.Contains(body, []byte("super-secret-key")) || bytes.Contains(body, []byte("example.invalid")) {
+		t.Fatalf("config response leaked API key or base URL: %s", body)
 	}
 	if resp.Header.Get("Content-Security-Policy") == "" || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Error("security headers missing on API response")
@@ -311,8 +254,8 @@ func TestAPIConfigMock(t *testing.T) {
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatalf("decode config: %v", err)
 	}
-	if got.Model != mockModelName || !got.MockMode || got.Mode != "mock" {
-		t.Errorf("mode fields = %+v", got)
+	if got.Model != defaultModel {
+		t.Errorf("model = %q, want %q", got.Model, defaultModel)
 	}
 	if len(got.Formulas) != 1 || got.Formulas[0].ID != FormulaFirstLetter || got.Formulas[0].Label == "" {
 		t.Errorf("formulas = %+v", got.Formulas)
@@ -328,28 +271,31 @@ func TestAPIConfigMock(t *testing.T) {
 	}
 }
 
-func TestAPIConfigLiveDoesNotExposeKey(t *testing.T) {
-	cfg := Config{MockMode: false, LLMAPIKey: "sk-live-secret", LLMModel: "my-live-model", LLMBaseURL: "http://example.invalid/v1", LLMTimeout: time.Second}
+func TestAPIConfigCustomModelDoesNotExposeKey(t *testing.T) {
+	cfg := testAPIConfig()
+	cfg.LLMAPIKey = "sk-live-secret"
+	cfg.LLMModel = "my-live-model"
 	srv := newTestApp(t, cfg, nil)
 	resp, body := request(t, srv.Client(), http.MethodGet, srv.URL+"/api/config", "")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
 	if bytes.Contains(body, []byte("sk-live-secret")) || bytes.Contains(body, []byte("example.invalid")) {
-		t.Fatalf("live config leaked secrets/endpoint: %s", body)
+		t.Fatalf("config leaked secrets/endpoint: %s", body)
 	}
 	var got ConfigResponse
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.MockMode || got.Mode != "live" || got.Model != "my-live-model" {
-		t.Errorf("mode fields = %+v", got)
+	if got.Model != "my-live-model" {
+		t.Errorf("model = %q, want my-live-model", got.Model)
 	}
 }
 
-func TestAPIGenerateMock(t *testing.T) {
-	cfg := Config{MockMode: true}
-	srv := newTestApp(t, cfg, nil)
+func TestAPIGenerateSuccess(t *testing.T) {
+	cfg := testAPIConfig()
+	fc := &fakeCompleter{replies: []string{"Maybe everyone eats tacos. Most evenings always talk."}}
+	srv := newTestApp(t, cfg, &StegoEngine{cfg: cfg, completer: fc})
 	body := `{
 		"sender": "A",
 		"secret": "Meet me at 8!",
@@ -377,19 +323,25 @@ func TestAPIGenerateMock(t *testing.T) {
 	if !got.ValidationOK || got.Attempts != 1 {
 		t.Errorf("validation/attempts = %v/%d, body = %s", got.ValidationOK, got.Attempts, raw)
 	}
+	if got.Cover != "Maybe everyone eats tacos. Most evenings always talk." {
+		t.Errorf("cover = %q", got.Cover)
+	}
 	if got.NormalizedSecret != "MEETMEAT" || got.Decoded != "MEETMEAT" {
 		t.Errorf("normalized/decoded = %q/%q", got.NormalizedSecret, got.Decoded)
 	}
 	if len(got.Highlights) != 8 || len(got.MismatchedIndices) != 0 {
 		t.Errorf("highlights = %+v, mismatched = %v", got.Highlights, got.MismatchedIndices)
 	}
-	if len(strings.Fields(got.Cover)) != 8 {
-		t.Errorf("cover = %q", got.Cover)
+	if len(fc.calls) != 1 {
+		t.Fatalf("LLM calls = %d, want 1", len(fc.calls))
+	}
+	if len(fc.maxTokens) != 1 || fc.maxTokens[0] != generationTokenBudget(cfg.LLMMaxTokens, 8) {
+		t.Fatalf("requested max_tokens = %v, want [%d]", fc.maxTokens, generationTokenBudget(cfg.LLMMaxTokens, 8))
 	}
 }
 
 func TestAPIGenerateBadRequests(t *testing.T) {
-	cfg := Config{MockMode: true}
+	cfg := testAPIConfig()
 	srv := newTestApp(t, cfg, nil)
 
 	cases := []struct {
@@ -427,8 +379,8 @@ func TestAPIGenerateBadRequests(t *testing.T) {
 
 func TestAPIGenerateUpstreamFailureIs502(t *testing.T) {
 	fc := &fakeCompleter{errs: []error{errors.New("upstream exploded")}}
-	cfg := Config{MockMode: false, LLMModel: "test-model", LLMBaseURL: "http://example.invalid/v1", LLMTimeout: time.Second}
-	srv := newTestApp(t, cfg, newLiveTestEngine(fc))
+	engine := newLiveTestEngine(fc)
+	srv := newTestApp(t, engine.cfg, engine)
 	resp, raw := request(t, srv.Client(), http.MethodPost, srv.URL+"/api/generate",
 		`{"sender":"A","secret":"MEET","scenario":"Topic","formula":"first_letter"}`)
 	if resp.StatusCode != http.StatusBadGateway {
@@ -444,7 +396,7 @@ func TestAPIGenerateUpstreamFailureIs502(t *testing.T) {
 }
 
 func TestAPIMethodsAndUnknownRoutes(t *testing.T) {
-	cfg := Config{MockMode: true}
+	cfg := testAPIConfig()
 	srv := newTestApp(t, cfg, nil)
 
 	resp, raw := request(t, srv.Client(), http.MethodGet, srv.URL+"/api/generate", "")
@@ -466,7 +418,7 @@ func TestAPIMethodsAndUnknownRoutes(t *testing.T) {
 }
 
 func TestStaticAssetsAndHeaders(t *testing.T) {
-	cfg := Config{MockMode: true}
+	cfg := testAPIConfig()
 	srv := newTestApp(t, cfg, nil)
 
 	resp, html := request(t, srv.Client(), http.MethodGet, srv.URL+"/", "")

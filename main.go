@@ -24,7 +24,6 @@ const (
 	appName          = "StegaChat"
 	defaultModel     = "gpt-4o-mini"
 	defaultBaseURL   = "https://api.openai.com/v1"
-	mockModelName    = "mock-stega-v1"
 	maxRequestBody   = 64 << 10
 	defaultTimeoutS  = 45
 	defaultMaxTokens = 256
@@ -40,21 +39,12 @@ var staticFiles embed.FS
 // environment (and an optional .env file).
 type Config struct {
 	Addr           string
-	MockMode       bool
 	LLMAPIKey      string
 	LLMBaseURL     string
 	LLMModel       string
 	LLMTimeout     time.Duration
 	LLMTemperature float64
 	LLMMaxTokens   int
-}
-
-// ActiveModel is the model name shown in the UI and returned by /api/config.
-func (c Config) ActiveModel() string {
-	if c.MockMode {
-		return mockModelName
-	}
-	return c.LLMModel
 }
 
 // loadDotEnv loads KEY=VALUE pairs from path without overriding variables that
@@ -120,24 +110,12 @@ func parseDotEnvValue(raw string) string {
 	return v
 }
 
-// parseMockModeFlag interprets MOCK_MODE. An empty value means "auto": mock
-// mode is used when no API key is present.
-func parseMockMode(raw string, hasAPIKey bool) (mock bool, err error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "auto":
-		return !hasAPIKey, nil
-	case "1", "true", "yes", "on":
-		return true, nil
-	case "0", "false", "no", "off":
-		return false, nil
-	default:
-		return false, fmt.Errorf("invalid MOCK_MODE %q (use true, false, or leave empty for auto)", raw)
-	}
-}
-
 func loadConfig() (Config, error) {
 	cfg := Config{}
 	cfg.LLMAPIKey = strings.TrimSpace(os.Getenv("LLM_API_KEY"))
+	if cfg.LLMAPIKey == "" {
+		return Config{}, errors.New("LLM_API_KEY is required: set it in .env or the environment")
+	}
 	cfg.LLMBaseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("LLM_BASE_URL")), "/")
 	if cfg.LLMBaseURL == "" {
 		cfg.LLMBaseURL = defaultBaseURL
@@ -146,12 +124,6 @@ func loadConfig() (Config, error) {
 	if cfg.LLMModel == "" {
 		cfg.LLMModel = defaultModel
 	}
-
-	mock, err := parseMockMode(os.Getenv("MOCK_MODE"), cfg.LLMAPIKey != "")
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.MockMode = mock
 
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
@@ -235,9 +207,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, string(f.ID))
 	}
 	writeJSON(w, http.StatusOK, ConfigResponse{
-		Model:             s.engine.cfg.ActiveModel(),
-		MockMode:          s.engine.cfg.MockMode,
-		Mode:              map[bool]string{true: "mock", false: "live"}[s.engine.cfg.MockMode],
+		Model:             s.engine.cfg.LLMModel,
 		Formulas:          formulas,
 		AvailableFormulas: ids,
 		DefaultFormula:    string(FormulaFirstLetter),
@@ -367,14 +337,7 @@ func main() {
 		displayAddr = "localhost" + displayAddr
 	}
 	log.Printf("%s listening on http://%s", appName, displayAddr)
-	if cfg.MockMode {
-		log.Printf("mode: MOCK (%s) — deterministic covers, no API calls", mockModelName)
-	} else {
-		log.Printf("mode: LIVE — model %q via %s", cfg.LLMModel, cfg.LLMBaseURL)
-		if cfg.LLMAPIKey == "" {
-			log.Printf("LLM_API_KEY is empty; this only works with keyless endpoints such as local Ollama")
-		}
-	}
+	log.Printf("LLM: model %q via %s", cfg.LLMModel, cfg.LLMBaseURL)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

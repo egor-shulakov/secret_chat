@@ -84,8 +84,6 @@ type formulaDef struct {
 	Validate func(words []string, targets []rune) validationResult
 	// Template builds the numbered letter constraints placed in the prompt.
 	Template func(targets []rune) string
-	// MockWords builds deterministic words for mock mode (optional).
-	MockWords func(targets []rune, seed uint64, variant int) []string
 }
 
 var formulaOrder = []Formula{FormulaFirstLetter}
@@ -97,9 +95,8 @@ var formulaRegistry = map[Formula]formulaDef{
 			Label:       "First letter of each word",
 			Description: "Each cover word starts with the next letter of the secret.",
 		},
-		Validate:  validateFirstLetter,
-		Template:  numberedLetterTemplate,
-		MockWords: mockFirstLetterWords,
+		Validate: validateFirstLetter,
+		Template: numberedLetterTemplate,
 	},
 }
 
@@ -162,8 +159,6 @@ type GenerateResponse struct {
 // ConfigResponse is returned by GET /api/config and contains no secrets.
 type ConfigResponse struct {
 	Model             string        `json:"model"`
-	MockMode          bool          `json:"mock_mode"`
-	Mode              string        `json:"mode"`
 	Formulas          []FormulaInfo `json:"formulas"`
 	AvailableFormulas []string      `json:"available_formulas"`
 	DefaultFormula    string        `json:"default_formula"`
@@ -557,18 +552,14 @@ func buildRetryPrompt(previousCover string, vr validationResult, targets []rune,
 // Engine: decompose -> generate -> validate -> retry
 // ---------------------------------------------------------------------------
 
-// StegoEngine owns the LLM (or mock) generation pipeline.
+// StegoEngine owns the LLM generation pipeline.
 type StegoEngine struct {
 	cfg       Config
-	completer Completer // nil in mock mode
+	completer Completer
 }
 
 func NewStegoEngine(cfg Config) *StegoEngine {
-	e := &StegoEngine{cfg: cfg}
-	if !cfg.MockMode {
-		e.completer = NewOpenAIClient(cfg)
-	}
-	return e
+	return &StegoEngine{cfg: cfg, completer: NewOpenAIClient(cfg)}
 }
 
 func (e *StegoEngine) Generate(ctx context.Context, req GenerateRequest) (GenerateResponse, error) {
@@ -612,12 +603,6 @@ func (e *StegoEngine) Generate(ctx context.Context, req GenerateRequest) (Genera
 
 	history := sanitizeHistory(req.History)
 	constraints := def.Template(targets)
-
-	if e.cfg.MockMode {
-		cover := mockCoverText(scenario, sender, history, targets, variation, def)
-		vr := validateCoverMessage(cover, targets, formula)
-		return newGenerateResponse(cover, vr, targets, 1), nil
-	}
 
 	messages := []ChatMessage{
 		{Role: "system", Content: coverSystemPrompt},

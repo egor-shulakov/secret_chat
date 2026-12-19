@@ -16,73 +16,50 @@ Public chat:  "Maybe everyone enjoys tacos."
 
 ---
 
-## Quick start (zero config, Mock Mode)
+## Quick start
 
-Requires **Go 1.22+**.
+Requires **Go 1.22+** and an **LLM API key**. There is no offline fallback: if `LLM_API_KEY` is missing or blank, StegaChat refuses to start and exits with:
+
+```text
+StegaChat: configuration error: LLM_API_KEY is required: set it in .env or the environment
+```
+
+Set up a provider and start the server:
 
 ```bash
+cp .env.example .env
+# edit .env and set LLM_API_KEY, LLM_BASE_URL, LLM_MODEL
 go run .
 # → StegaChat listening on http://localhost:8080
 ```
 
-Open <http://localhost:8080>. With no `.env` and no `LLM_API_KEY`, StegaChat automatically runs in **Mock Mode**: it generates deterministic covers that always match the target letters, so you can try the three-column UI, X-Ray highlighting, decoded logs, and regeneration immediately at zero API cost. A handful of demo secrets (`MEET`, `HELLO`, `PIZZA`, `TEST`, `SECRET`, …) have hand-written natural covers; any other secret falls back to deterministic A–Z stub word banks.
+Open <http://localhost:8080>. Type a secret on either side (for example `MEET`), press **Send as A**, then flip **X-Ray mode** on.
 
-Type a secret on either side (for example `MEET`), press **Send as A** — the mock cover is *"Maybe everyone eats tacos."* — then flip **X-Ray mode** on.
+StegaChat loads `.env` on startup; variables already set in your shell take precedence. `LLM_BASE_URL` is any OpenAI-compatible base URL. `/chat/completions` is appended automatically, and a full `…/chat/completions` URL is also accepted.
 
----
-
-## Live LLM setup
-
-Copy the example environment file and fill in a provider:
-
-```bash
-cp .env.example .env
-# edit .env
-go run .
-```
-
-StegaChat loads `.env` on startup (variables already set in your shell win). `LLM_BASE_URL` is any OpenAI-compatible base URL; `/chat/completions` is appended automatically (a full `…/chat/completions` URL is also accepted).
+### Provider examples
 
 | Provider | `LLM_BASE_URL` | `LLM_MODEL` example | Notes |
 | --- | --- | --- | --- |
 | OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` | Set `LLM_API_KEY` |
 | Google Gemini (OpenAI compat) | `https://generativelanguage.googleapis.com/v1beta/openai` | a Gemini model available to your key | Set `LLM_API_KEY` |
-| Ollama (local, keyless) | `http://localhost:11434/v1` | model you pulled, e.g. `llama3.1` | Leave `LLM_API_KEY` empty and set **`MOCK_MODE=false`** |
 | OpenRouter | `https://openrouter.ai/api/v1` | e.g. `openai/gpt-4o-mini` | Set `LLM_API_KEY` to your OpenRouter key |
-| Any other compatible gateway | your base URL | your model | Bearer auth is sent when a key is set |
-
-Example Ollama `.env`:
-
-```dotenv
-MOCK_MODE=false
-LLM_API_KEY=
-LLM_BASE_URL=http://localhost:11434/v1
-LLM_MODEL=llama3.1
-```
-
-### Mock mode precedence
-
-| `MOCK_MODE` | `LLM_API_KEY` | Result |
-| --- | --- | --- |
-| empty / `auto` | empty | Mock Mode (automatic fallback) |
-| empty / `auto` | set | Live LLM |
-| `true` | anything | Mock Mode (forced) |
-| `false` | empty or set | Live LLM (keyless endpoints such as Ollama work) |
+| Ollama (local) | `http://localhost:11434/v1` | a model you pulled, e.g. `llama3.1` | A key is still required by StegaChat; use a placeholder such as `LLM_API_KEY=ollama` if your server ignores bearer auth |
+| Any other compatible gateway | your base URL | your model | Bearer auth is sent with `LLM_API_KEY` |
 
 ### Environment variables
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `8080` | HTTP port |
-| `MOCK_MODE` | `auto` | `true`, `false`, or empty/`auto` |
-| `LLM_API_KEY` | empty | Bearer token; omit for keyless local endpoints |
+| `LLM_API_KEY` | **required** | Bearer token for the LLM endpoint; startup fails if empty |
 | `LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible API base |
-| `LLM_MODEL` | `gpt-4o-mini` | Model name used in live mode |
+| `LLM_MODEL` | `gpt-4o-mini` | Model name used for generation |
 | `LLM_TIMEOUT_SECONDS` | `45` | Per-attempt HTTP timeout (1–600) |
 | `LLM_TEMPERATURE` | `0.8` | Sampling temperature (0–2) |
 | `LLM_MAX_TOKENS` | `256` | Base completion-token budget (32–8192); each request adds 96 tokens per secret letter and can escalate up to 16384 when a response is truncated |
 
-`GET /api/config` never returns the API key or base URL. In Mock Mode the active model is reported as `mock-stega-v1`.
+`GET /api/config` never returns the API key or base URL; it reports the active model name, formulas, limits, and scenarios.
 
 ---
 
@@ -149,7 +126,7 @@ Before validation, a small cleanup pass (`cleanCover`) removes common LLM format
 
 There is no word-count cap in prompt generation, response parsing, or word splitting. The response parser never slices or drops words, and the validator always expects all `len(targets)` words.
 
-The limit that could previously cut long covers short was the provider's completion-token allowance: a reasoning-capable model can spend most of a small fixed `max_tokens` budget before printing the cover, return `finish_reason: "length"`, and leave only ~10 words. The backend now handles this explicitly:
+The limit that could cut long covers short was the provider's completion-token allowance: a reasoning-capable model can spend most of a small fixed `max_tokens` budget before printing the cover, return `finish_reason: "length"`, and leave only ~10 words. The backend handles this explicitly:
 
 - Every request gets `configured base + 96 × number of secret letters` completion tokens (capped at 16384) via `generationTokenBudget`. For example, a 19-letter secret with `LLM_MAX_TOKENS=512` requests `512 + 96×19 = 2336` tokens, not 512.
 - `OpenAIClient` detects `finish_reason` values of `length`, `max_tokens`, or `max_output_tokens` and returns a typed truncation error instead of silently handing a partial cover to the validator.
@@ -158,13 +135,13 @@ The limit that could previously cut long covers short was the provider's complet
 
 ### Regenerating one message
 
-Each bubble has a **↻** button. It calls `POST /api/generate` with the same sender, secret, formula, current scenario, and only the history **before** that message, plus a `variation` counter so both mock and live prompts produce fresh wording. Only that bubble is replaced; later messages and the decoded secret log stay untouched.
+Each bubble has a **↻** button. It calls `POST /api/generate` with the same sender, secret, formula, current scenario, and only the history **before** that message, plus a `variation` counter so the prompt produces fresh wording. Only that bubble is replaced; later messages and the decoded secret log stay untouched.
 
 ---
 
 ## UI guide
 
-The interface is intentionally minimal: a plain light page with system fonts, thin borders, no branding header, no decorative animations, and no footer. Runtime mode/model information is not shown in the UI (use `GET /api/config` or the server logs if you need it).
+The interface is intentionally minimal: a plain light page with system fonts, thin borders, no branding header, no decorative animations, and no footer. The active model name is not shown in the UI; use `GET /api/config` or the server logs if you need it.
 
 - **Top controls**
   - **Scenario preset / Cover scenario** — pick a preset and/or edit the topic text. Custom text is sent as typed.
@@ -178,7 +155,7 @@ The interface is intentionally minimal: a plain light page with system fonts, th
   - A bubbles align left, B bubbles align right, with a plain row showing sender, position, and the per-message **↻** regenerate button.
   - The empty feed contains only the line `No messages yet.`; there is no chat footer.
   - Messages are rendered with DOM text nodes, never raw HTML from the LLM.
-- **Persistence** — messages, logs, scenario, formula, and X-Ray state are saved in `localStorage` under `stegachat.v1`. The backend API itself is stateless. Composer drafts stay in the page; when you send, the secret, scenario, and recent history go to this local backend and, in live mode, to your configured LLM endpoint.
+- **Persistence** — messages, logs, scenario, formula, and X-Ray state are saved in `localStorage` under `stegachat.v1`. The backend API itself is stateless. Composer drafts stay in the page; when you send, the secret, scenario, and recent history go to this local backend and to your configured LLM endpoint.
 
 The layout is a three-column desktop view and stacks on narrower screens. It uses a strict Content-Security-Policy and has no external runtime assets.
 
@@ -192,9 +169,7 @@ Returns non-secret runtime defaults.
 
 ```json
 {
-  "model": "mock-stega-v1",
-  "mock_mode": true,
-  "mode": "mock",
+  "model": "gpt-4o-mini",
   "formulas": [
     {
       "id": "first_letter",
@@ -308,14 +283,13 @@ curl -s -X POST http://localhost:8080/api/generate \
 
 ## Extending decoding formulas
 
-The MVP ships with `first_letter` fully implemented. The formula layer is deliberately registry-driven so `nth_letter` and `every_kth_word` can be added without touching the HTTP or UI plumbing:
+The MVP ships with `first_letter` fully implemented. The formula layer is registry-driven so `nth_letter` and `every_kth_word` can be added without touching the HTTP or UI plumbing:
 
 1. Start from the reserved enum constants in `stega.go` (`FormulaNthLetter`, `FormulaEveryKthWord`) or add a new one.
 2. Add a `formulaDef` to `formulaRegistry` and its ID to `formulaOrder` (unregistered formulas are rejected with `400 unsupported decoding formula`):
    - `Info` — label/description shown in the selector via `/api/config`,
    - `Validate` — a word-level validator returning `OK`, `Decoded`, `Highlights`, `MismatchedIndices`, and `Feedback`,
-   - `Template` — the numbered prompt constraints (and, if needed, parameter-aware prompt/request fields),
-   - `MockWords` — deterministic mock-mode words for the rule.
+   - `Template` — the numbered prompt constraints (and, if needed, parameter-aware prompt/request fields).
 3. Add tests next to the existing validator/prompt/engine tests.
 
 The frontend fetches the available formulas from `/api/config`, renders their labels, and highlights whatever `{word_index, char_index}` pairs the backend returns, so custom highlight positions keep working automatically. The preview and help copy in `static/app.js` currently describe the first-letter rule.
@@ -329,10 +303,9 @@ The frontend fetches the available formulas from `/api/config`, renders their la
 ├── main.go          # config + .env loader, HTTP server, handlers, embedded static files
 ├── stega.go         # normalization, formula registry, validators, prompts, decomp→generate→validate→retry engine
 ├── llm.go           # stdlib OpenAI-compatible /chat/completions client
-├── mock.go          # deterministic A–Z mock cover generator
 ├── main_test.go     # config, .env, handlers, API, static assets, headers
-├── stega_test.go    # normalization, validation, cleanup, prompts, mock, retry/best-attempt
-├── llm_test.go      # client request shape, content parts, provider errors, key handling
+├── stega_test.go    # normalization, validation, cleanup, prompts, retry/best-attempt, token budgeting
+├── llm_test.go      # client request shape, content parts, truncation, provider errors, key handling
 ├── static/
 │   ├── index.html   # minimal three-column UI + templates (no inline JS/CSS)
 │   ├── styles.css   # plain light theme, responsive layout, X-Ray/mismatch styles
@@ -349,7 +322,7 @@ The frontend is embedded into the Go binary with `//go:embed static`, so `go bui
 ## Development
 
 ```bash
-go run .              # start on :8080
+go run .              # start on :8080 (requires LLM_API_KEY)
 go test ./...         # unit + httptest coverage
 go test -race ./...   # race detector
 go vet ./...
@@ -359,20 +332,20 @@ go build -o stegachat .
 Useful local checks:
 
 ```bash
-# Force mock mode even if a key is present
-MOCK_MODE=true go run .
+# Missing key: startup fails with a configuration error
+env -u LLM_API_KEY go run .
 
 # Run against a local fake OpenAI-compatible server
-MOCK_MODE=false LLM_BASE_URL=http://127.0.0.1:9099/v1 LLM_MODEL=fake LLM_API_KEY=test go run .
+LLM_API_KEY=test LLM_BASE_URL=http://127.0.0.1:9099/v1 LLM_MODEL=fake go run .
 ```
 
 ---
 
 ## Notes and limits
 
+- **LLM API key required.** There is no offline or stub generation path and no mode flag. Without `LLM_API_KEY`, the process exits before listening.
 - **Local simulator, not production crypto.** The hidden message is plaintext in the side panels and the decoded log; anyone with X-Ray (or the formula) can read it. There is no authentication or rate limiting.
 - **LLM quality varies.** Small/local models may fail the strict word-initial constraint more often, especially for long secrets or rare initials (`X`, `Q`, `Z`). The pipeline reports those honestly instead of pretending the cover is valid.
 - **Word count is exact.** A secret with N normalized letters requires exactly N cover words, which is why the UI warns above 36 normalized letters and hard-caps at 64.
-- **Mock covers are deterministic**: a small phrasebook covers common demo secrets, while arbitrary secrets use stub word banks rather than coherent prose. The UI does not display whether mock or live mode is active; `GET /api/config` reports the current mode and active model. Live mode sends the prompt to your configured provider only.
 - **State lives in the browser.** Clearing site data or using another browser starts with an empty chat. The backend keeps no session history.
 - **Adding a reverse proxy?** The browser calls same-origin `/api/*` and the CSP allows only `'self'`, so serve the app and API from the same origin (or update the CSP in `main.go`).
